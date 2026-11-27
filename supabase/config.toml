@@ -1,0 +1,4 @@
+project_id = "tasami-ai-trading"
+
+[functions.telegram-operator]
+verify_jwt = false

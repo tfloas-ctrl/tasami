@@ -1,0 +1,9 @@
+{
+  "projectId": "73261262",
+  "functions": {
+    "telegram-operator": {
+      "hasChanged": false,
+      "hash": "62be5c55673af6c5b327f14141fe60683009ad16d727c999c666be95704f8680"
+    }
+  }
+}

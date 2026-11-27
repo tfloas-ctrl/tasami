@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
-import { supabase } from '@/lib/supabase';
+import { supabase, supabaseConfigured } from '@/lib/supabase';
 import type { Profile } from '@/lib/types';
 
 type AuthValue = {
@@ -23,11 +23,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    void supabase.auth.getSession().then(({ data }) => {
-      if (!mounted) return;
-      setSession(data.session);
+    if (!supabaseConfigured) {
       setSessionReady(true);
-    });
+      return () => {
+        mounted = false;
+      };
+    }
+    void supabase.auth.getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        setSession(data.session);
+        setSessionReady(true);
+      })
+      .catch((error: unknown) => {
+        console.error('session load failed', error);
+        if (mounted) setSessionReady(true);
+      });
     const { data } = supabase.auth.onAuthStateChange((_event, next) => {
       if (mounted) setSession(next);
     });
@@ -58,7 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshProfile = useCallback(() => loadProfile(userId), [loadProfile, userId]);
 
   const signOut = useCallback(async () => {
-    await supabase.auth.signOut();
+    if (supabaseConfigured) await supabase.auth.signOut();
     setProfile(null);
   }, []);
 

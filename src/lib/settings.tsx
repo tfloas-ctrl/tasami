@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, supabaseConfigured } from '@/lib/supabase';
 import type { SiteSettings } from '@/lib/types';
 
 const defaults: SiteSettings = {
   founding_year: '2016',
   founding_verified: false,
-  support_telegram_url: '',
+  support_telegram_url: 'https://t.me/+Pr2mO4mgsz9kMTAy',
   support_hours: { ar: '', en: '' },
   support_24_7: false,
   withdrawal_min: null,
@@ -43,18 +43,27 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false);
 
   const reload = useCallback(async () => {
-    const { data, error } = await supabase.from('site_settings').select('key, value');
-    if (error) {
-      console.error('settings load failed', error);
+    if (!supabaseConfigured) {
       setLoaded(true);
       return;
     }
-    const merged = { ...defaults } as Record<string, unknown>;
-    for (const row of data ?? []) {
-      if (row.value !== null && row.value !== undefined) merged[row.key as string] = row.value;
+    try {
+      const { data, error } = await supabase.from('site_settings').select('key, value');
+      if (error) {
+        console.error('settings load failed', error);
+        setLoaded(true);
+        return;
+      }
+      const merged = { ...defaults } as Record<string, unknown>;
+      for (const row of data ?? []) {
+        if (row.value !== null && row.value !== undefined) merged[row.key as string] = row.value;
+      }
+      setSettings(merged as SiteSettings);
+    } catch (error) {
+      console.error('settings load failed', error);
+    } finally {
+      setLoaded(true);
     }
-    setSettings(merged as SiteSettings);
-    setLoaded(true);
   }, []);
 
   useEffect(() => {
@@ -62,13 +71,19 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [reload]);
 
   const save = useCallback(async (key: keyof SiteSettings, value: unknown) => {
-    const { error } = await supabase.from('site_settings').upsert({ key, value, updated_at: new Date().toISOString() });
-    if (error) {
+    if (!supabaseConfigured) return 'missing_configuration';
+    try {
+      const { error } = await supabase.from('site_settings').upsert({ key, value, updated_at: new Date().toISOString() });
+      if (error) {
+        console.error('settings save failed', error);
+        return 'save_failed';
+      }
+      setSettings((current) => ({ ...current, [key]: value }));
+      return null;
+    } catch (error) {
       console.error('settings save failed', error);
       return 'save_failed';
     }
-    setSettings((current) => ({ ...current, [key]: value }));
-    return null;
   }, []);
 
   const value = useMemo(() => ({ settings, loaded, reload, save }), [settings, loaded, reload, save]);

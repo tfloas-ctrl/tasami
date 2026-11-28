@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, FileUp, ShieldCheck, Wallet, X } from 'lucide-react';
+import QRCode from 'qrcode';
+import { Check, Copy, FileUp, QrCode, ShieldCheck, Wallet, X } from 'lucide-react';
 import { useLang } from '@/lib/i18n';
 import { useSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
@@ -54,6 +55,18 @@ export function CheckoutModal({ plan, userId, onClose }: { plan: Plan | null; us
   }, [plan, method, usdtReady, sawaReady]);
 
   const price = plan?.price ?? null;
+
+  // QR code of the USDT wallet (payment URI when TRON, plain address otherwise).
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (method !== 'usdt' || !usdtReady) { setQrDataUrl(null); return; }
+    const uri = usdtWallet.includes(':') ? usdtWallet : `tron:${usdtWallet}`;
+    QRCode.toDataURL(uri, { margin: 1, width: 288 })
+      .then((url) => { if (alive) setQrDataUrl(url); })
+      .catch(() => { if (alive) setQrDataUrl(null); });
+    return () => { alive = false; };
+  }, [method, usdtReady, usdtWallet]);
 
   const copyWallet = async () => {
     try {
@@ -153,13 +166,19 @@ export function CheckoutModal({ plan, userId, onClose }: { plan: Plan | null; us
 
           {method === 'usdt' && usdtReady && (
             <div className="space-y-4">
-              <div>
-                <span className="label">{t('عنوان المحفظة', 'Wallet address')}</span>
-                <div className="flex items-stretch gap-2">
-                  <p dir="ltr" className="flex-1 break-all rounded-xl border hairline bg-white/[0.02] px-4 py-3 font-mono text-xs leading-6 text-silver-200">{usdtWallet}</p>
-                  <Button variant="secondary" onClick={() => void copyWallet()} icon={copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}>
-                    {copied ? t('تم', 'Copied') : t('نسخ', 'Copy')}
+              <div className="flex flex-col items-center gap-3 rounded-2xl border hairline bg-white/[0.02] p-4 sm:flex-row sm:items-stretch sm:p-5">
+                <div className="rounded-xl bg-white p-2.5">
+                  {qrDataUrl
+                    ? <img src={qrDataUrl} alt="USDT wallet QR" className="h-36 w-36" />
+                    : <div className="flex h-36 w-36 items-center justify-center"><QrCode className="h-10 w-10 animate-pulse text-silver-400" /></div>}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="label">{t('عنوان المحفظة', 'Wallet address')}</span>
+                  <p dir="ltr" className="break-all rounded-xl border hairline bg-white/[0.02] px-4 py-3 font-mono text-xs leading-6 text-silver-200">{usdtWallet}</p>
+                  <Button className="mt-2" size="sm" variant="secondary" onClick={() => void copyWallet()} icon={copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}>
+                    {copied ? t('تم النسخ', 'Copied') : t('نسخ العنوان', 'Copy address')}
                   </Button>
+                  <p className="mt-2 text-xs text-silver-500">{t('امسح الرمز من تطبيق محفظتك أو انسخ العنوان يدوياً.', 'Scan the code with your wallet app or copy the address.')}</p>
                 </div>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ComponentType } from 'react';
-import { ArrowLeftRight, Crown, GraduationCap, Home, LayoutDashboard, LineChart, LogOut, Menu, Bell, ShieldCheck, Wallet, X, Languages } from 'lucide-react';
+import { ArrowLeftRight, Crown, GraduationCap, Home, LayoutDashboard, LineChart, LogOut, Menu, MessageCircle, Bell, ShieldCheck, Wallet, X, Languages } from 'lucide-react';
 import { useLang } from '@/lib/i18n';
 import { Link, useRouter } from '@/lib/router';
 import { useAuth } from '@/lib/auth';
@@ -16,6 +16,7 @@ import PerformanceTab from '@/pages/member/tabs/PerformanceTab';
 import SubscriptionTab from '@/pages/member/tabs/SubscriptionTab';
 import TransactionsTab from '@/pages/member/tabs/TransactionsTab';
 import NotificationsTab from '@/pages/member/tabs/NotificationsTab';
+import SupportTab from '@/pages/member/tabs/SupportTab';
 import EducationTab from '@/pages/member/tabs/EducationTab';
 
 type TabDef = { key: string; ar: string; en: string; icon: ComponentType<{ className?: string }>; view: ComponentType };
@@ -27,6 +28,7 @@ const tabs: TabDef[] = [
   { key: 'transactions', ar: 'العمليات', en: 'Transactions', icon: ArrowLeftRight, view: TransactionsTab },
   { key: 'subscription', ar: 'الاشتراك', en: 'Subscription', icon: Crown, view: SubscriptionTab },
   { key: 'notifications', ar: 'الإشعارات', en: 'Notifications', icon: Bell, view: NotificationsTab },
+  { key: 'support', ar: 'رسائل الإدارة', en: 'Support', icon: MessageCircle, view: SupportTab },
   { key: 'education', ar: 'التعليم', en: 'Education', icon: GraduationCap, view: EducationTab },
 ];
 
@@ -49,6 +51,8 @@ export default function DashboardPage({ tab }: { tab: string }) {
   const active = tabs.find((item) => item.key === tab) ?? tabs[0];
 
   useEffect(() => setDrawer(false), [tab]);
+
+  const unreadAdmin = messages.filter((m) => m.direction === 'out' && !m.read_by_member_at).length;
 
   const value = useMemo<MemberData | null>(() => (loader.profile ? {
     ...loader,
@@ -78,6 +82,9 @@ export default function DashboardPage({ tab }: { tab: string }) {
         <span className="flex-1">{t(item.ar, item.en)}</span>
         {item.key === 'notifications' && value.derived.unread > 0 && (
           <span className="rounded-full bg-burgundy-600 px-1.5 text-[10px] font-semibold tabular-nums text-snow">{value.derived.unread}</span>
+        )}
+        {item.key === 'support' && unreadAdmin > 0 && (
+          <span className="rounded-full bg-burgundy-600 px-1.5 text-[10px] font-semibold tabular-nums text-snow">{unreadAdmin}</span>
         )}
       </Link>
     );

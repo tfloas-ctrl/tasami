@@ -4,6 +4,9 @@ import { useAuth } from '@/lib/auth';
 import type { Profile, AppNotification, DepositRequest, LedgerEntry, Plan, SubscriptionRequest, WithdrawalRequest } from '@/lib/types';
 
 export type ProgressRow = { module_key: string; completed: boolean; saved: boolean };
+export type MemberPerf = Record<string, number | string | null>;
+export type PerfHistoryRow = { id: string; snapshot: Record<string, number | string | null>; created_at: string; note: string | null };
+export type MemberMessageRow = { id: string; direction: 'in' | 'out'; body: string; created_at: string; read_by_member_at?: string | null };
 
 export const OPEN_WITHDRAWAL = ['pending', 'under_review', 'approved', 'processing'];
 export const OPEN_DEPOSIT = ['pending', 'info_requested'];
@@ -20,6 +23,9 @@ export function useMemberDataLoader() {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [progress, setProgress] = useState<ProgressRow[]>([]);
+  const [perf, setPerf] = useState<MemberPerf | null>(null);
+  const [perfHistory, setPerfHistory] = useState<PerfHistoryRow[]>([]);
+  const [messages, setMessages] = useState<MemberMessageRow[]>([]);
   const [liveProfile, setLiveProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
@@ -61,6 +67,20 @@ export function useMemberDataLoader() {
     setProgress((data ?? []) as ProgressRow[]);
   }, [uid]);
 
+  const reloadPerf = useCallback(async () => {
+    if (!uid) return;
+    const [perfQ, histQ, msgQ] = await Promise.all([
+      supabase.from('member_performance').select('*').eq('user_id', uid).maybeSingle(),
+      supabase.from('member_performance_history').select('id, snapshot, created_at, note').eq('user_id', uid).order('created_at', { ascending: false }).limit(60),
+      supabase.from('member_messages').select('id, direction, body, created_at, read_by_member_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(100),
+    ]);
+    const failed = [perfQ, histQ, msgQ].find((r) => r.error);
+    if (failed?.error) throw failed.error;
+    setPerf((perfQ.data ?? null) as MemberPerf | null);
+    setPerfHistory(((histQ.data ?? []) as PerfHistoryRow[]).map((row) => ({ ...row, snapshot: row.snapshot ?? {} })));
+    setMessages((msgQ.data ?? []) as MemberMessageRow[]);
+  }, [uid]);
+
   const reloadPlans = useCallback(async () => {
     const { data, error: err } = await supabase.from('plans').select('*').order('sort_order', { ascending: true });
     if (err) throw err;
@@ -71,22 +91,32 @@ export function useMemberDataLoader() {
     setLoading(true);
     setError(false);
     try {
-      await Promise.all([reloadRequests(), reloadNotifications(), reloadProgress(), reloadPlans(), reloadProfile()]);
+      await Promise.all([reloadRequests(), reloadNotifications(), reloadProgress(), reloadPlans(), reloadProfile(), reloadPerf()]);
     } catch (cause) {
       console.error('member data load failed', cause);
       setError(true);
     } finally {
       setLoading(false);
     }
-  }, [reloadRequests, reloadNotifications, reloadProgress, reloadPlans, reloadProfile]);
+  }, [reloadRequests, reloadNotifications, reloadProgress, reloadPlans, reloadProfile, reloadPerf]);
 
   const refreshAfterAction = useCallback(async () => {
     try {
-      await Promise.all([reloadRequests(), reloadNotifications(), reloadProfile()]);
+      await Promise.all([reloadRequests(), reloadNotifications(), reloadProfile(), reloadPerf()]);
     } catch (cause) {
       console.error('member data refresh failed', cause);
     }
-  }, [reloadRequests, reloadNotifications, reloadProfile]);
+  }, [reloadRequests, reloadNotifications, reloadProfile, reloadPerf]);
+
+  const markMessagesRead = useCallback(async () => {
+    if (!uid) return;
+    const unreadIds = messages.filter((m) => m.direction === 'out' && !m.read_by_member_at).map((m) => m.id);
+    if (!unreadIds.length) return;
+    const now = new Date().toISOString();
+    setMessages((list) => list.map((m) => (unreadIds.includes(m.id) ? { ...m, read_by_member_at: now } : m)));
+    const { error: err } = await supabase.from('member_messages').update({ read_by_member_at: now }).in('id', unreadIds).eq('direction', 'out');
+    if (err) console.error('mark messages read failed', err);
+  }, [uid, messages]);
 
   useEffect(() => {
     void reload();
@@ -129,6 +159,7 @@ export function useMemberDataLoader() {
 
   return {
     profile, ledger, deposits, withdrawals, subscriptions, notifications, plans, progress, loading, error, derived,
+    perf, perfHistory, messages, reloadPerf, markMessagesRead,
     reload, refreshAfterAction, reloadNotifications, markRead, markAllRead,
   };
 }

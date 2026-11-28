@@ -25,7 +25,7 @@ type TelegramUpdate = {
   };
   message?: {
     chat: { id: number };
-    from?: { id: number };
+    from?: { id: number; username?: string };
     text?: string;
   };
 };
@@ -140,6 +140,7 @@ type ProfileFull = {
   subscription_expires_at: string | null;
   created_at: string;
   plan_name: string | null;
+  telegram_chat_id: string | null;
 };
 
 type SubscriptionRow = {
@@ -172,13 +173,62 @@ async function loadProfile(id: string): Promise<ProfileFull | null> {
     .from("profiles")
     .select(`id, display_name, email, username, phone, country, country_code, date_of_birth,
       balance_sar, account_status, role, subscription_status, subscription_expires_at, created_at,
-      plans(name_ar)`)
+      telegram_chat_id, plans(name_ar)`)
     .eq("id", id)
     .maybeSingle();
   if (!data) return null;
   const row = data as ProfileFull & { plans: { name_ar: string } | null };
   return { ...row, plan_name: row.plans?.name_ar ?? null };
 }
+
+// ---------- subscriber performance & messaging ----------
+
+type PendingAction = {
+  kind: "fund" | "profit" | "extend" | "setperf";
+  userId: string;
+  amount?: number;
+  days?: number;
+  payload?: Record<string, number>;
+  label: string;
+};
+
+// Owner-chat pending confirmations. Only the owner chat reaches these flows.
+const pendingOwnerAction = new Map<string, PendingAction>();
+const pendingOwnerReply = new Map<string, string>();
+
+const PERF_FIELDS: Record<string, string> = {
+  starting_balance: "الرصيد الابتدائي",
+  profit_amount: "مبلغ الربح",
+  profit_pct: "نسبة الربح %",
+  loss_amount: "مبلغ الخسارة",
+  performance_pct: "نسبة الأداء %",
+  daily_pct: "الأداء اليومي %",
+  weekly_pct: "الأداء الأسبوعي %",
+  monthly_pct: "الأداء الشهري %",
+  total_pct: "الأداء الكلي %",
+};
+
+async function loadPerf(userId: string) {
+  const { data } = await supabase.from("member_performance").select("*").eq("user_id", userId).maybeSingle();
+  return data as Record<string, number | string | null> | null;
+}
+
+function perfCard(p: Record<string, number | string | null> | null): string {
+  if (!p) return "لا توجد بيانات أداء مدخلة بعد.\nأضِفها عبر /setperf";
+  return [
+    "📈 بيانات الأداء (مُدخلة من الإدارة — ليست نتائج موثقة)",
+    `الرصيد الابتدائي: ${money(Number(p.starting_balance ?? 0))}`,
+    `الأرباح: ${money(Number(p.profit_amount ?? 0))} (${Number(p.profit_pct ?? 0)}%)`,
+    `الخسائر: ${money(Number(p.loss_amount ?? 0))}`,
+    `الأداء: ${Number(p.performance_pct ?? 0)}% · يومي ${Number(p.daily_pct ?? 0)}% · أسبوعي ${Number(p.weekly_pct ?? 0)}% · شهري ${Number(p.monthly_pct ?? 0)}% · كلي ${Number(p.total_pct ?? 0)}%`,
+    `آخر تحديث: ${fmtDate(String(p.updated_at ?? ""))}`,
+  ].join("\n");
+}
+
+const confirmKb = (): Kb => ({ inline_keyboard: [[
+  { text: "✅ تأكيد", callback_data: "confirmop_ok" },
+  { text: "❌ إلغاء", callback_data: "confirmop_no" },
+]] });
 
 async function findMembers(query: string): Promise<ProfileFull[]> {
   const q = query.trim();
@@ -227,9 +277,10 @@ function memberPager(prefix: string, page: number, list: ProfileFull[], label: s
 function mainMenu(): Kb {
   return { inline_keyboard: [
     [{ text: "👥 إدارة الأعضاء", callback_data: "menu_members_0" }, { text: "⭐ إدارة الاشتراكات", callback_data: "menu_subs_0" }],
-    [{ text: "📥 الطلبات المعلقة", callback_data: "menu_pending" }, { text: "💰 إدارة الأداء", callback_data: "menu_perf_0" }],
-    [{ text: "📊 إحصائيات المنصة", callback_data: "menu_stats" }, { text: "📢 مركز الإعلانات", callback_data: "broadcast_ask" }],
-    [{ text: "⚙️ إعدادات النظام", callback_data: "menu_settings" }],
+    [{ text: "📥 الطلبات المعلقة", callback_data: "menu_pending" }, { text: "💳 طلبات الدفع", callback_data: "pays_0" }],
+    [{ text: "💰 إدارة الأداء", callback_data: "menu_perf_0" }, { text: "🔔 رسائل المشتركين", callback_data: "msgs_0" }],
+    [{ text: "📊 إحصائيات المنصة", callback_data: "menu_stats" }, { text: "⚙️ إعدادات النظام", callback_data: "menu_settings" }],
+    [{ text: "💳 إعدادات الدفع", callback_data: "pay_settings" }],
   ] };}
 
 const MENU_TITLE = "👑 مركز تحكم TASAMI\nاختر قسماً:";
@@ -366,10 +417,16 @@ async function sendMember(chatId: number | string, id: string) {
   if (s === "paused") row.push({ text: "▶️ إعادة تفعيل", callback_data: `confirm_act_reactivate_${id}` });
   if (row.length) kb.inline_keyboard.push(row);
   kb.inline_keyboard.push([{ text: "⭐ تغيير الباقة", callback_data: `plan_pick_${id}` }]);
+  kb.inline_keyboard.push([{ text: "📅 تمديد الاشتراك", callback_data: `extend_ask_${id}` }]);
+  const subButtons: Btn[] = [];
+  if (profile.subscription_status === "active") subButtons.push({ text: "⛔ إلغاء الاشتراك", callback_data: `confirmop_subcancel_${id}` });
+  if (profile.subscription_status === "none" || profile.subscription_status === "expired") subButtons.push({ text: "▶️ إعادة تفعيل الاشتراك", callback_data: `confirmop_subreact_${id}` });
+  if (subButtons.length) kb.inline_keyboard.push(subButtons);
   kb.inline_keyboard.push([
-    { text: "💰 الأداء", callback_data: `perf_member_${id}` },
+    { text: "📈 الأداء الفردي", callback_data: `myperf_${id}` },
     { text: "📊 الرصيد", callback_data: `balance_${id}` },
   ]);
+  kb.inline_keyboard.push([{ text: "↩️ مراسلة العضو", callback_data: `reply_${id}` }]);
   kb.inline_keyboard.push([{ text: "🔙 رجوع", callback_data: "menu_members_0" }]);
   await tg("sendMessage", { chat_id: chatId, text: profileCard(profile), reply_markup: kb });
 }
@@ -455,21 +512,170 @@ async function sendPerfMembers(chatId: number | string, page: number) {
   });
 }
 
-async function sendPerfMember(chatId: number | string, userId: string) {
-  const { data: perf } = await supabase.from("performance_records").select("id, display_name, plan_name, return_pct, is_published, is_demo, period_label").eq("display_name", (await loadProfile(userId))?.display_name ?? "").order("created_at", { ascending: false }).limit(10);
-  const rows = (perf ?? []) as { id: string; display_name: string; plan_name: string; return_pct: number | null; is_published: boolean; is_demo: boolean; period_label: string }[];
+// ---------- owner screens: perf, inbox, payment settings ----------
+
+async function sendPerfDetail(chatId: number | string, userId: string) {
   const profile = await loadProfile(userId);
+  const perf = await loadPerf(userId);
+  const { data: hist } = await supabase.from("member_performance_history").select("snapshot, created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(5);
+  const rows = (hist ?? []) as { snapshot: Record<string, unknown>; created_at: string }[];
   const text = [
-    `💰 أداء ${profile?.display_name ?? "—"}`,
-    rows.length ? "" : "لا توجد سجلات أداء مسجلة.",
-    ...rows.map((r) => `  ${r.period_label} · ${r.plan_name} · ${r.return_pct ?? 0}% · ${r.is_published ? "منشور" : "مخفي"}${r.is_demo ? " · توضيحي" : ""}`),
-  ].join("\n");
-  const kb: Kb = { inline_keyboard: [
-    [{ text: "➕ إضافة سجل أداء", callback_data: `perf_add_${userId}` }],
-    ...(rows.length ? [[{ text: "👁 إخفاء/إظهار آخر سجل", callback_data: `confirm_perf_toggle_${rows[0].id}_${userId}` }]] : []),
+    profile ? `📈 أداء ${profile.display_name}` : "📈 الأداء",
+    perfCard(perf),
+    rows.length ? "\nآخر التحديثات:" : "",
+    ...rows.map((r) => `  ${fmtDate(r.created_at)} · ربح ${money(Number(r.snapshot.profit_amount ?? 0))} · أداء ${Number(r.snapshot.performance_pct ?? 0)}%`),
+  ].filter(Boolean).join("\n");
+  await tg("sendMessage", { chat_id: chatId, text, reply_markup: { inline_keyboard: [
+    [{ text: "✏️ تعليمات التحديث", callback_data: `perf_help_${userId}` }],
     [{ text: "🔙 رجوع", callback_data: `member_${userId}` }],
-  ] };
-  await tg("sendMessage", { chat_id: chatId, text, reply_markup: kb });
+  ] } });
+}
+
+async function sendInbox(chatId: number | string, page: number) {
+  const { data } = await supabase
+    .from("member_messages")
+    .select("id, user_id, body, created_at, profiles(display_name, email)")
+    .eq("direction", "in")
+    .order("created_at", { ascending: false })
+    .range(page * PAGE_SIZE, page * PAGE_SIZE + PAGE_SIZE - 1);
+  const rows = (data ?? []) as { id: string; user_id: string; body: string; created_at: string; profiles: { display_name: string; email: string | null } | null }[];
+  const kb: Kb = { inline_keyboard: [] };
+  for (const row of rows) {
+    const who = row.profiles?.display_name ?? "—";
+    kb.inline_keyboard.push([{ text: `📨 ${who}: ${row.body.slice(0, 40)}`, callback_data: `msgview_${row.id}` }]);
+  }
+  kb.inline_keyboard.push([
+    ...(page > 0 ? [{ text: "◀️", callback_data: "msgs_" + (page - 1) }] : []),
+    ...(rows.length === PAGE_SIZE ? [{ text: "▶️", callback_data: "msgs_" + (page + 1) }] : []),
+  ]);
+  kb.inline_keyboard.push([{ text: "🔙 القائمة الرئيسية", callback_data: "menu_main" }]);
+  await tg("sendMessage", { chat_id: chatId, text: rows.length ? "🔔 رسائل المشتركين" : "🔔 لا توجد رسائل من المشتركين.", reply_markup: kb });
+}
+
+async function sendMsgView(chatId: number | string, msgId: string) {
+  const { data } = await supabase.from("member_messages").select("id, user_id, body, created_at, profiles(display_name, email)").eq("id", msgId).maybeSingle();
+  const row = data as { id: string; user_id: string; body: string; created_at: string; profiles: { display_name: string; email: string | null } | null } | null;
+  if (!row) {
+    await tg("sendMessage", { chat_id: chatId, text: "الرسالة غير موجودة." });
+    return;
+  }
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text: `📨 رسالة من ${row.profiles?.display_name ?? "—"} (${row.profiles?.email ?? "—"})\n🗓 ${fmtDate(row.created_at)}\n\n${row.body}`,
+    reply_markup: { inline_keyboard: [[
+      { text: "↩️ رد", callback_data: `reply_${row.user_id}` },
+      { text: "👤 العضو", callback_data: `member_${row.user_id}` },
+    ], [{ text: "🔙 الرسائل", callback_data: "msgs_0" }]] },
+  });
+}
+
+async function sendPaySettings(chatId: number | string) {
+  const keys = ["usdt_wallet_address", "usdt_network", "usdt_rate_note", "sawa_payment_number"];
+  const values: string[] = [];
+  for (const key of keys) {
+    const { data } = await supabase.from("site_settings").select("value").eq("key", key).maybeSingle();
+    const raw = (data as { value: unknown } | null)?.value;
+    const v = typeof raw === "string" ? raw : raw == null ? "" : JSON.stringify(raw);
+    values.push(`${key}: ${v.trim() ? v.trim() : "— غير معين —"}`);
+  }
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text: `⚙️ إعدادات الدفع\n\n${values.join("\n")}\n\nلتغيير القيم: لوحة تحكم الموقع ← إعدادات النظام ← قنوات دفع الاشتراكات.`,
+    reply_markup: { inline_keyboard: [[{ text: "🔙 القائمة الرئيسية", callback_data: "menu_main" }]] },
+  });
+}
+
+// ---------- subscription & performance admin actions ----------
+
+async function applySubscriptionAdmin(userId: string, action: string, planId?: string, days?: number, expiresAt?: string): Promise<string> {
+  const { data, error } = await supabase.rpc("admin_manage_subscription", {
+    p_user_id: userId,
+    p_action: action,
+    p_plan_id: planId ?? null,
+    p_days: days ?? null,
+    p_expires_at: expiresAt ?? null,
+  });
+  if (error) return `⚠️ فشل: ${error.message}`;
+  const profile = await loadProfile(userId);
+  return `✅ تم بنجاح (${action})\nالعضو: ${profile?.display_name ?? "—"}\nالحالة: ${st(profile?.subscription_status)}\nينتهي: ${String(data ?? "—")}`;
+}
+
+async function applyOwnerReply(userId: string, body: string): Promise<string> {
+  const { error } = await supabase.rpc("admin_send_member_message", { p_user_id: userId, p_body: body.slice(0, 4000) });
+  if (error) return `⚠️ فشل حفظ الرد: ${error.message}`;
+  const profile = await loadProfile(userId);
+  if (!profile?.telegram_chat_id) {
+    return "⚠️ حُفظ الرد وسيظهر للعضو داخل الموقع، لكن العضو لم يربط حسابه بتيليجرام بعد.";
+  }
+  const sent = await tg("sendMessage", { chat_id: profile.telegram_chat_id, text: `📩 رسالة من إدارة التسامي:\n\n${body.slice(0, 4000)}` });
+  const ok = Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
+  return ok ? "✅ وصل الرد إلى المشترك عبر تيليجرام" : "⚠️ حُفظ الرد وسيظهر للعضو داخل الموقع، لكن تعذر إيصاله عبر تيليجرام.";
+}
+
+async function runPendingAction(act: PendingAction): Promise<string> {
+  if (act.kind === "fund") return operatorApply(act.userId, act.amount ?? 0, "funding");
+  if (act.kind === "profit") return operatorApply(act.userId, act.amount ?? 0, "profit");
+  if (act.kind === "extend") return applySubscriptionAdmin(act.userId, "extend", undefined, act.days);
+  if (act.kind === "setperf") {
+    const { error } = await supabase.rpc("admin_update_performance", { p_user_id: act.userId, p_data: act.payload ?? {}, p_note: "عبر تيليجرام" });
+    if (error) return `⚠️ فشل: ${error.message}`;
+    const perf = await loadPerf(act.userId);
+    return `✅ تم تحديث الأداء\n${perfCard(perf)}`;
+  }
+  return "⚠️ إجراء غير معروف";
+}
+
+// ---------- subscriber side ----------
+
+async function handleLinkCode(msg: NonNullable<TelegramUpdate["message"]>, code: string) {
+  const { data: row } = await supabase.from("telegram_link_codes")
+    .select("id, user_id, expires_at, used_at")
+    .eq("code", code.trim().toUpperCase())
+    .maybeSingle();
+  const link = row as { id: string; user_id: string; expires_at: string; used_at: string | null } | null;
+  if (!link || link.used_at || new Date(link.expires_at).getTime() < Date.now()) {
+    await tg("sendMessage", { chat_id: msg.chat.id, text: "⚠️ الرمز غير صالح أو منتهي. أنشئ رمزاً جديداً من لوحة العضو في الموقع." });
+    return;
+  }
+  await supabase.from("telegram_link_codes").update({ used_at: new Date().toISOString() }).eq("id", link.id);
+  await supabase.from("profiles").update({ telegram_chat_id: String(msg.chat.id), telegram_username: msg.from?.username ?? null }).eq("id", link.user_id);
+  await tg("sendMessage", { chat_id: msg.chat.id, text: "✅ تم ربط حسابك بالبوت بنجاح.\nيمكنك الآن إرسال رسائلك للإدارة هنا، وستصلك ردود الإدارة على هذه المحادثة." });
+}
+
+async function handleMemberMessage(msg: NonNullable<TelegramUpdate["message"]>) {
+  const text = msg.text?.trim() ?? "";
+  if (text.toLowerCase().startsWith("/link ")) {
+    await handleLinkCode(msg, text.slice(6));
+    return;
+  }
+  if (!text) return;
+  const { data } = await supabase.from("profiles")
+    .select("id, display_name, email, account_status, active_package")
+    .eq("telegram_chat_id", String(msg.chat.id))
+    .maybeSingle();
+  const member = data as { id: string; display_name: string; email: string | null; account_status: string; active_package: string | null } | null;
+  // Silent for unlinked / non-active accounts: no bot features leak.
+  if (!member || member.account_status !== "active") return;
+  const { error } = await supabase.from("member_messages").insert({ user_id: member.id, direction: "in", body: text.slice(0, 4000) });
+  if (error) return;
+  await tg("sendMessage", { chat_id: msg.chat.id, text: "📨 وصلت رسالتك إلى الإدارة. سيصلك الرد على هذه المحادثة." });
+  await tg("sendMessage", {
+    chat_id: OWNER_CHAT_ID,
+    text: [
+      "📨 رسالة من مشترك",
+      `👤 ${member.display_name} (${member.email ?? "—"})`,
+      `🆔 ${member.id.slice(0, 8)}…`,
+      `⭐ الباقة: ${member.active_package ?? "—"}`,
+      `💠 الحالة: ${st(member.account_status)}`,
+      `🗓 ${new Date().toISOString().slice(0, 16).replace("T", " ")}`,
+      "",
+      text.slice(0, 3500),
+    ].join("\n"),
+    reply_markup: { inline_keyboard: [[
+      { text: "↩️ رد", callback_data: `reply_${member.id}` },
+      { text: "👤 العضو", callback_data: `member_${member.id}` },
+    ]] },
+  });
 }
 
 // ---------- actions ----------
@@ -488,28 +694,7 @@ async function applyReview(verb: string, id: string): Promise<string> {
 }
 
 async function setPlan(userId: string, planId: string): Promise<string> {
-  const { data: plan } = await supabase.from("plans").select("name_ar, duration_days").eq("id", planId).maybeSingle();
-  if (!plan) return "⚠️ الباقة غير موجودة";
-  const p = plan as { name_ar: string; duration_days: number };
-  const { error } = await supabase
-    .from("profiles")
-    .update({
-      plan_id: planId,
-      active_package: p.name_ar,
-      subscription_status: "active",
-      subscription_started_at: new Date().toISOString(),
-      subscription_expires_at: new Date(Date.now() + p.duration_days * 86400000).toISOString(),
-    })
-    .eq("id", userId);
-  if (error) return `⚠️ فشل تعيين الباقة: ${error.message}`;
-  await supabase.from("admin_actions").insert({
-    actor_label: "telegram",
-    action: "tg_plan_set",
-    target_type: "profile",
-    target_id: userId,
-    details: { plan_id: planId, plan_name: p.name_ar, duration_days: p.duration_days },
-  });
-  return `✅ تم تفعيل باقة ${p.name_ar} لمدة ${p.duration_days} يوماً`;
+  return applySubscriptionAdmin(userId, "assign", planId);
 }
 
 async function toggleMaintenance(target: string): Promise<string> {
@@ -748,12 +933,61 @@ async function handleCallback(cb: NonNullable<TelegramUpdate["callback_query"]>)
     }
     case "perf":
       if (arg.startsWith("member_")) {
-        await sendPerfMember(chatId, arg.slice("member_".length));
+        await sendPerfDetail(chatId, arg.slice("member_".length));
         await answer(cb);
       } else if (arg.startsWith("add_")) {
-        await answer(cb, "إضافة سجلات الأداء تتم من لوحة تحكم الموقع لضمان دقة البيانات.", true);
+        await answer(cb, "استخدم /setperf <البريد> <الحقل> <القيمة> ... لتحديث الأداء.", true);
       }
       return;
+    case "msgs":
+      await sendInbox(chatId, Number(arg || 0));
+      await answer(cb);
+      return;
+    case "msgview":
+      await sendMsgView(chatId, arg);
+      await answer(cb);
+      return;
+    case "pay_settings":
+      await sendPaySettings(chatId);
+      await answer(cb);
+      return;
+    case "pays":
+      await sendPendingList(chatId, "subs", Number(arg || 0));
+      await answer(cb);
+      return;
+    case "myperf":
+      await sendPerfDetail(chatId, arg);
+      await answer(cb);
+      return;
+    case "perf_help":
+      await answer(cb, `الصيغة: /setperf <البريد> <الحقل> <القيمة> ...\nالحقول: ${Object.keys(PERF_FIELDS).join(", ")}`, true);
+      return;
+    case "extend_ask":
+      await answer(cb, "أرسل: /extend <البريد أو الاسم> <عدد الأيام>", true);
+      return;
+    case "reply":
+      pendingOwnerReply.set(String(chatId), arg);
+      await answer(cb, "اكتب نص الرد الآن وسيُرسل إلى العضو مباشرة.", true);
+      return;
+    case "confirmop": {
+      // confirmop_ok | confirmop_no | confirmop_subcancel_<uid> | confirmop_subreact_<uid>
+      await answer(cb);
+      let text = "⚠️ إجراء غير معروف";
+      if (arg === "ok") {
+        const act = pendingOwnerAction.get(String(chatId));
+        pendingOwnerAction.delete(String(chatId));
+        text = act ? await runPendingAction(act) : "⚠️ لا يوجد إجراء معلق. أعد الأمر من جديد.";
+      } else if (arg === "no") {
+        pendingOwnerAction.delete(String(chatId));
+        text = "تم الإلغاء.";
+      } else if (arg.startsWith("subcancel_")) {
+        text = await applySubscriptionAdmin(arg.slice("subcancel_".length), "cancel");
+      } else if (arg.startsWith("subreact_")) {
+        text = await applySubscriptionAdmin(arg.slice("subreact_".length), "reactivate");
+      }
+      await tg("sendMessage", { chat_id: chatId, text });
+      return;
+    }
     case "sub": {
       const profile = await loadProfile(arg);
       await tg("sendMessage", {
@@ -788,11 +1022,22 @@ async function togglePerf(perfId: string): Promise<string> {
 async function handleMessage(msg: NonNullable<TelegramUpdate["message"]>) {
   const chatId = msg.chat.id;
   const senderId = msg.from?.id;
-  if (!senderId || (!isOwner(senderId) && !isOperator(senderId))) {
-    // Silently ignore unauthorized text to avoid leaking the bot's purpose.
+  if (!senderId) return;
+  if (!isOwner(senderId) && !isOperator(senderId)) {
+    await handleMemberMessage(msg);
     return;
   }
   const text = msg.text?.trim() ?? "";
+
+  // Pending owner reply: the next free-text owner message goes to the member.
+  if (isOwner(senderId) && !text.startsWith("/")) {
+    const target = pendingOwnerReply.get(String(chatId));
+    if (target) {
+      pendingOwnerReply.delete(String(chatId));
+      await tg("sendMessage", { chat_id: chatId, text: await applyOwnerReply(target, text) });
+      return;
+    }
+  }
 
   // Operator commands work for both the owner and the operator chat.
   if (text.startsWith("/")) {

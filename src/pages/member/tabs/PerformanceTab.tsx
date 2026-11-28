@@ -21,7 +21,7 @@ function bucketKey(date: Date, bucket: Bucket) {
 
 export default function PerformanceTab() {
   const { t, lang } = useLang();
-  const { ledger } = useMemberData();
+  const { ledger, perf, perfHistory } = useMemberData();
   const [period, setPeriod] = useState<Period>('30');
   const [bucket, setBucket] = useState<Bucket>('day');
 
@@ -56,7 +56,7 @@ export default function PerformanceTab() {
     return { profit, adjustments, pnl, pct, net: closing - opening, flows: total(['deposit', 'funding', 'withdrawal', 'subscription', 'activation', 'package_change']) };
   }, [inPeriod]);
 
-  if (ledger.length === 0) {
+  if (ledger.length === 0 && !perf) {
     return (
       <EmptyState icon={<LineChart className="h-6 w-6" />} title={t('لا توجد بيانات أداء بعد', 'No performance data yet')}
         body={t('يظهر الأداء من سجل حسابك المعتمد فقط. بعد أول حركة معتمدة سيظهر الرسم البياني هنا.', 'Performance comes only from your approved account ledger. Your chart will appear after the first approved movement.')} />
@@ -69,6 +69,39 @@ export default function PerformanceTab() {
 
   return (
     <div className="space-y-6">
+      <Panel>
+        <PanelHeader title={t('أدائك الفردي', 'Your individual performance')} eyebrow={t('مُدخل من الإدارة', 'OWNER-ENTERED')} />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Stat label={t('الرصيد الابتدائي', 'Starting balance')} value={formatMoney(Number(perf?.starting_balance ?? 0), lang)} />
+          <Stat label={t('الأرباح', 'Profit')} value={signed(Number(perf?.profit_amount ?? 0), formatMoney(Number(perf?.profit_amount ?? 0), lang))}
+            tone={Number(perf?.profit_amount ?? 0) >= 0 ? 'positive' : 'negative'} hint={`${Number(perf?.profit_pct ?? 0)}%`} />
+          <Stat label={t('الخسائر', 'Losses')} value={formatMoney(Number(perf?.loss_amount ?? 0), lang)} tone="muted" />
+          <Stat label={t('نسبة الأداء', 'Performance')} value={`${Number(perf?.performance_pct ?? 0)}%`}
+            tone={Number(perf?.performance_pct ?? 0) >= 0 ? 'positive' : 'negative'} />
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Stat label={t('يومي', 'Daily')} value={`${Number(perf?.daily_pct ?? 0)}%`} tone="muted" />
+          <Stat label={t('أسبوعي', 'Weekly')} value={`${Number(perf?.weekly_pct ?? 0)}%`} tone="muted" />
+          <Stat label={t('شهري', 'Monthly')} value={`${Number(perf?.monthly_pct ?? 0)}%`} tone="muted" />
+          <Stat label={t('كلي', 'Total')} value={`${Number(perf?.total_pct ?? 0)}%`} tone="muted" />
+        </div>
+        {perfHistory.length > 1 && (
+          <div className="mt-5">
+            <BalanceChart points={perfHistory.slice().reverse().map((row) => ({
+              time: new Date(row.created_at).getTime(),
+              value: Number(row.snapshot.starting_balance ?? 0) + Number(row.snapshot.profit_amount ?? 0) - Number(row.snapshot.loss_amount ?? 0),
+              label: formatDate(row.created_at, lang),
+            }))} />
+          </div>
+        )}
+        {perf?.updated_at && <p className="mt-3 text-xs text-silver-500">{t('آخر تحديث من الإدارة:', 'Last updated by administration:')} {formatDate(String(perf.updated_at), lang, true)}</p>}
+        <div className="mt-3 flex gap-3 rounded-2xl border border-warning-500/20 bg-warning-900/20 p-4 text-xs leading-6 text-silver-300">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning-300" />
+          <p>{t('هذه الأرقام تُدخل وتحدَّث من إدارة المنصة لأداء حسابك، وليست نتائج سوق موثقة من طرف ثالث.',
+            'These figures are entered and updated by platform administration for your account; they are not third-party verified market results.')}</p>
+        </div>
+      </Panel>
+
       <Panel glow>
         <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex gap-2 overflow-x-auto pb-1">{periods.map(([key, ar, en]) => <Chip key={key} active={period === key} onClick={() => setPeriod(key)}>{t(ar, en)}</Chip>)}</div>

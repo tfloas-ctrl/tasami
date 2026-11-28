@@ -1,13 +1,13 @@
 {
   "projectId": "73261262",
   "functions": {
+    "notify-owner": {
+      "hasChanged": false,
+      "hash": "f92bc69dd6f8ae41420a8a11c91f005374e02ab77399b39ab62b977e9a346012"
+    },
     "telegram-operator": {
       "hasChanged": false,
       "hash": "62be5c55673af6c5b327f14141fe60683009ad16d727c999c666be95704f8680"
-    },
-    "notify-owner": {
-      "hasChanged": false,
-      "hash": "c3cc585d0af274ea4dcbe67b8b5cf36ec9a20d236245849eef325193d33aa764"
     }
   }
 }

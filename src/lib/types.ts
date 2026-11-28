@@ -88,6 +88,9 @@ export type SubscriptionRequest = {
   status: 'pending' | 'approved' | 'rejected';
   admin_note: string | null;
   charged_amount: number | null;
+  payment_method: 'usdt' | 'sawa' | null;
+  payment_reference: string | null;
+  receipt_path: string | null;
   reviewed_at: string | null;
   created_at: string;
 };
@@ -160,6 +163,11 @@ export type SiteSettings = {
   withdrawal_processing: Bilingual;
   deposit_methods: string[];
   deposit_instructions: Bilingual;
+  usdt_wallet_address: string;
+  usdt_network: string;
+  usdt_rate_note: string;
+  sawa_payment_number: string;
+  sawa_payment_instructions: Bilingual;
   currency: string;
   maintenance_mode: boolean;
   market_data_source: string;

@@ -3,7 +3,7 @@
   "functions": {
     "notify-owner": {
       "hasChanged": false,
-      "hash": "cc0803a166345b874ebb1c3b5972fd456e890793b4df7fb66cd45e189a069891"
+      "hash": "4ca5d563bd4b66dbbfbfa5eef4d3a214d79489a5d90f95461f6d0e590367602d"
     },
     "telegram-operator": {
       "hasChanged": false,

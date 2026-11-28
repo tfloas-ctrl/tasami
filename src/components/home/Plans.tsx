@@ -10,9 +10,9 @@ import { formatMoney, formatNumber } from '@/lib/format';
 import type { Plan } from '@/lib/types';
 import { Reveal } from '@/components/ui/Reveal';
 import { Button } from '@/components/ui/Button';
-import { Modal } from '@/components/ui/Modal';
 import { EmptyState, ErrorState } from '@/components/ui/Status';
 import { useToast } from '@/components/ui/Toast';
+import { CheckoutModal } from './CheckoutModal';
 
 function PlanCard({
   plan,
@@ -144,7 +144,6 @@ export function Plans() {
   const [failed, setFailed] = useState(false);
   const [pendingPlanId, setPendingPlanId] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<Plan | null>(null);
-  const [submitting, setSubmitting] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -191,27 +190,26 @@ export function Plans() {
   const onSelect = (plan: Plan) => {
     if (!session) return navigate('/register');
     if (!profile || profile.account_status !== 'active') return navigate('/account-status');
+    if (plan.price === null || plan.price === undefined) {
+      // No price configured — nothing to purchase, keep the old confirmation flow.
+      void submitSimple(plan);
+      return;
+    }
     setConfirming(plan);
   };
 
-  const submit = async () => {
-    if (!confirming) return;
-    setSubmitting(true);
-    const { data, error } = await supabase.rpc('request_subscription', { p_plan_id: confirming.id });
-    setSubmitting(false);
+  const submitSimple = async (plan: Plan) => {
+    const { data, error } = await supabase.rpc('request_subscription', { p_plan_id: plan.id, p_payment_method: 'usdt', p_payment_reference: 'unpriced-plan', p_receipt_path: null });
     if (error) {
       const message = friendlyError(error);
       toast(t(message.ar, message.en), 'error');
       return;
     }
     toast(t('تم إرسال طلب الاشتراك. سيتم التفعيل بعد مراجعة الإدارة.', 'Subscription request sent. It will be activated after admin review.'), 'success');
-    setPendingPlanId(confirming.id);
-    setConfirming(null);
+    setPendingPlanId(plan.id);
     const id = (data as { id?: string } | null)?.id ?? (typeof data === 'string' ? data : null);
     if (id) void notifyOwner('subscription', id);
   };
-
-  const hasPending = pendingPlanId !== null;
 
   return (
     <section id="plans" className="relative scroll-mt-24 overflow-hidden py-24 sm:py-32">
@@ -276,41 +274,7 @@ export function Plans() {
         </p>
       </div>
 
-      <Modal open={confirming !== null} onClose={() => !submitting && setConfirming(null)} title={t('تأكيد طلب الاشتراك', 'Confirm subscription request')}>
-        {confirming && (
-          <div className="space-y-5">
-            <div className="rounded-2xl border hairline bg-ink/40 p-5">
-              <p className="text-lg font-semibold text-snow">{lang === 'ar' ? confirming.name_ar : confirming.name_en}</p>
-              <p className="mt-1 text-sm text-silver-400">
-                {confirming.price === null
-                  ? t('السعر يُحدد قريباً', 'Pricing to be announced')
-                  : formatMoney(confirming.price, lang, confirming.currency || 'SAR')}
-                {' · '}
-                {t(`${formatNumber(confirming.duration_days, lang, 0)} يوماً`, `${formatNumber(confirming.duration_days, lang, 0)} days`)}
-              </p>
-            </div>
-            <p className="text-sm leading-7 text-silver-300">
-              {t(
-                'سيُرسل طلبك إلى الإدارة للمراجعة. يتم تفعيل الاشتراك بعد مراجعة الإدارة، وستصلك إشعارات بحالة الطلب.',
-                'Your request will be sent to the administration for review. The subscription is activated after admin review and you will be notified of its status.',
-              )}
-            </p>
-            {hasPending && (
-              <p className="rounded-xl border border-warning-500/25 bg-warning-900/40 px-4 py-3 text-xs text-warning-300">
-                {t('لديك طلب اشتراك قيد المراجعة بالفعل.', 'You already have a subscription request under review.')}
-              </p>
-            )}
-            <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
-              <Button variant="ghost" onClick={() => setConfirming(null)} disabled={submitting}>
-                {t('إلغاء', 'Cancel')}
-              </Button>
-              <Button onClick={() => void submit()} loading={submitting}>
-                {t('تأكيد الطلب', 'Confirm request')}
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      <CheckoutModal plan={confirming} userId={userId} onClose={() => { setConfirming(null); void loadPending(); }} />
     </section>
   );
 }

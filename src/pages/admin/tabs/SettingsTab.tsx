@@ -140,6 +140,48 @@ function MaintenancePanel() {
   );
 }
 
+function SubscriptionPaymentsGroup() {
+  const { t, lang } = useLang();
+  const usdtWallet = useSettingDraft('usdt_wallet_address');
+  const usdtNetwork = useSettingDraft('usdt_network');
+  const usdtRate = useSettingDraft('usdt_rate_note');
+  const sawaNumber = useSettingDraft('sawa_payment_number');
+  const sawaInstructions = useSettingDraft('sawa_payment_instructions');
+  const { commit, pending } = useSettingsSaver();
+  const wallet = String(usdtWallet.draft ?? '');
+  const network = String(usdtNetwork.draft ?? '');
+  const rate = String(usdtRate.draft ?? '');
+  const number = String(sawaNumber.draft ?? '');
+  const inst = sawaInstructions.draft ?? { ar: '', en: '' };
+  const dirty = usdtWallet.dirty || usdtNetwork.dirty || usdtRate.dirty || sawaNumber.dirty || sawaInstructions.dirty;
+
+  return (
+    <SettingsGroup
+      title={t('قنوات دفع الاشتراكات', 'Subscription payment channels')}
+      description={t('تُعرض هذه البيانات للأعضاء في صفحة الشراء. لا تُظهر قناة إلا بعد إدخال بياناتها الصحيحة.', 'Shown to members at checkout. A channel only appears once its details are filled in.')}
+      dirty={dirty} pending={pending}
+      onSave={() => commit([
+        ['usdt_wallet_address', wallet.trim()], ['usdt_network', network.trim()], ['usdt_rate_note', rate.trim()],
+        ['sawa_payment_number', number.trim()], ['sawa_payment_instructions', inst],
+      ])}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <TextField label={t('عنوان محفظة USDT', 'USDT wallet address')} value={wallet} onChange={(v) => usdtWallet.setDraft(v)} dir="ltr" maxLength={120}
+          placeholder="TXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" hint={t('عنوان المحفظة الذي سينقل للعضو في صفحة الدفع.', 'The wallet address members copy at checkout.')} />
+        <TextField label={t('شبكة USDT', 'USDT network')} value={network} onChange={(v) => usdtNetwork.setDraft(v)} dir="ltr" maxLength={40}
+          placeholder="TRC-20" hint={t('مثال: TRC-20 أو ERC-20 — يجب أن يطابق شبكة محفظتك.', 'e.g. TRC-20 or ERC-20 — must match your wallet network.')} />
+        <TextField label={t('ملاحظة السعر (اختياري)', 'Rate note (optional)')} value={rate} onChange={(v) => usdtRate.setDraft(v)} maxLength={120}
+          hint={t('مثال: 1 USDT ≈ 3.75 ريال.', 'e.g. 1 USDT ≈ 3.75 SAR.')} />
+        <TextField label={t('رقم سوا / حساب التحويل', 'Sawa number / account')} value={number} onChange={(v) => sawaNumber.setDraft(v)} dir="ltr" maxLength={60}
+          placeholder="05XXXXXXXX" hint={t('الرقم الذي سيتحوّل إليه العضو.', 'The number members transfer to.')} />
+      </div>
+      <BilingualField label={t('تعليمات سوا', 'Sawa instructions')} ar={inst.ar} en={inst.en} rows={3} onChange={(v) => sawaInstructions.setDraft(v)} />
+      <Notice tone={lang === 'ar' ? 'info' : 'info'}>
+        {t('عند ترك القنتين فارغتين يرى العضو رسالة أن قنوات الدفع غير مفعّلة بعد.', 'If both channels stay empty, members see a message that payments are not enabled yet.')}
+      </Notice>
+    </SettingsGroup>
+  );
+}
+
 export default function SettingsTab() {
   const { t } = useLang();
   return (
@@ -152,6 +194,7 @@ export default function SettingsTab() {
       </div>
       <div className="mt-6 space-y-6">
         <IntegrationsGroup />
+        <SubscriptionPaymentsGroup />
         <PaymentsGroup />
       </div>
     </>

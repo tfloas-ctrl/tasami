@@ -147,8 +147,23 @@ type SubscriptionRow = {
   user_id: string;
   status: string;
   plan_id: string;
+  payment_method: string | null;
+  payment_reference: string | null;
+  receipt_path: string | null;
+  charged_amount: number | null;
+  created_at: string;
   plans: { name_ar: string; name_en: string; price: number | null } | null;
 };
+
+const METHOD_AR: Record<string, string> = { usdt: "USDT (عملة رقمية)", sawa: "تحويل سوا" };
+
+// Signed read link for a member-uploaded receipt (valid 60 min). The
+// deposit-proofs bucket is private, so the raw path alone is useless.
+async function receiptLink(path: string | null): Promise<string | null> {
+  if (!path) return null;
+  const { data } = await supabase.storage.from("deposit-proofs").createSignedUrl(path, 3600);
+  return data?.signedUrl ?? null;
+}
 
 // ---------- data access ----------
 
@@ -866,23 +881,38 @@ async function fetchAndNotify(event: OwnerEvent, id: string): Promise<boolean> {
   }
 
   if (event === "subscription") {
-    const { data } = await supabase.from("subscription_requests").select("id, user_id, status, plan_id, charged_amount, plans(name_ar, name_en, price)").eq("id", id).maybeSingle();
-    const row = data as (SubscriptionRow & { charged_amount: number | null }) | null;
+    const { data } = await supabase.from("subscription_requests").select("id, user_id, status, plan_id, payment_method, payment_reference, receipt_path, charged_amount, created_at, plans(name_ar, name_en, price)").eq("id", id).maybeSingle();
+    const row = data as SubscriptionRow | null;
     if (!row) return false;
     const member = await loadProfile(row.user_id);
     const planName = row.plans?.name_ar ?? "—";
     const planPrice = row.plans?.price == null ? "بدون سعر" : money(row.plans.price);
-    // Payment happens through the member wallet: approval deducts the plan
-    // price from the member's balance, so the wallet is the payment method.
-    const method = row.charged_amount != null && row.charged_amount > 0 ? "محفظة العضو (خصم من الرصيد)" : "محفظة العضو (بدون خصم فوري)";
+    const method = METHOD_AR[row.payment_method ?? ""] ?? row.payment_method ?? "—";
+    const lines = [
+      "⭐ طلب اشتراك مدفوع",
+      `👤 العضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})`,
+      `🆔 معرّف العضو: ${row.user_id.slice(0, 8)}…`,
+      `⭐ الباقة: ${planName}`,
+      `💵 السعر: ${planPrice}`,
+      `💳 طريقة الدفع: ${method}`,
+      `🔗 مرجع الدفع / TxID: ${row.payment_reference ?? "—"}`,
+      `📅 تاريخ الإرسال: ${fmtDate(row.created_at)}`,
+      `💠 الحالة: ${st(row.status)}`,
+    ];
+    const receipt = await receiptLink(row.receipt_path);
     const sent = await tg("sendMessage", {
       chat_id: OWNER_CHAT_ID,
-      text: `⭐ طلب اشتراك\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالباقة: ${planName}\nالسعر: ${planPrice}\nطريقة الدفع: ${method}\nالحالة: ${st(row.status)}`,
-      reply_markup: { inline_keyboard: [[
-        { text: "✅ تفعيل", callback_data: `confirm_approve_${row.id}` },
-        { text: "❌ رفض", callback_data: `confirm_reject_${row.id}` },
-        { text: "👁 التفاصيل", callback_data: `view_subs_${row.id}` },
-      ]] },
+      text: lines.join("\n"),
+      reply_markup: { inline_keyboard: [
+        [
+          { text: "✅ اعتماد الاشتراك", callback_data: `confirm_approve_${row.id}` },
+          { text: "❌ رفض الدفع", callback_data: `confirm_reject_${row.id}` },
+        ],
+        [
+          ...(receipt ? [{ text: "🧾 عرض الإيصال", url: receipt }] : []),
+          { text: "👁 تفاصيل العضو", callback_data: `member_${row.user_id}` },
+        ],
+      ] },
     });
     return Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
   }
@@ -898,6 +928,9 @@ Deno.serve(async (req: Request) => {
   try {
     const body = (await req.json()) as TelegramUpdate & NotifyBody & { action?: string; secret?: string };
 
+    if (body.action === "webhook_setup" && body.secret !== BOT_TOKEN) {
+      return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
     if (body.action === "webhook_setup") {
       await ensureWebhook();
       const hook = await tg("getWebhookInfo", {});

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { CalendarClock, Check, Crown, Hourglass } from 'lucide-react';
 import { useLang } from '@/lib/i18n';
+import { useAuth } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { notifyOwner } from '@/lib/notifyOwner';
 import { friendlyError } from '@/lib/errors';
@@ -9,6 +10,7 @@ import type { Plan, SubscriptionRequest } from '@/lib/types';
 import { Button } from '@/components/ui/Button';
 import { EmptyState, StatusBadge } from '@/components/ui/Status';
 import { useToast } from '@/components/ui/Toast';
+import { CheckoutModal } from '@/components/home/CheckoutModal';
 import { Panel, PanelHeader } from '@/pages/member/ui';
 import { useMemberData } from '@/pages/member/useMemberData';
 import { subscriptionRef } from '@/pages/member/labels';
@@ -16,8 +18,10 @@ import { subscriptionRef } from '@/pages/member/labels';
 export default function SubscriptionTab() {
   const { t, lang } = useLang();
   const toast = useToast();
+  const { profile } = useAuth();
   const { me, plans, derived, subscriptions, refreshAfterAction } = useMemberData();
   const [requesting, setRequesting] = useState<string | null>(null);
+  const [checkoutPlan, setCheckoutPlan] = useState<Plan | null>(null);
   const busy = useRef(false);
 
   const plan = derived.currentPlan;
@@ -35,10 +39,14 @@ export default function SubscriptionTab() {
 
   const request = async (target: Plan) => {
     if (busy.current) return;
+    if (target.price !== null && target.price !== undefined && target.price > 0) {
+      setCheckoutPlan(target);
+      return;
+    }
     busy.current = true;
     setRequesting(target.id);
     try {
-      const { data, error } = await supabase.rpc('request_subscription', { p_plan_id: target.id });
+      const { data, error } = await supabase.rpc('request_subscription', { p_plan_id: target.id, p_payment_method: 'usdt', p_payment_reference: 'unpriced-plan', p_receipt_path: null });
       if (error) throw error;
       const row = data as SubscriptionRequest;
       void notifyOwner('subscription', row.id);
@@ -143,6 +151,15 @@ export default function SubscriptionTab() {
           </ul>
         )}
       </Panel>
+
+      <CheckoutModal
+        plan={checkoutPlan}
+        userId={profile?.id ?? null}
+        onClose={() => {
+          setCheckoutPlan(null);
+          void refreshAfterAction();
+        }}
+      />
     </div>
   );
 }

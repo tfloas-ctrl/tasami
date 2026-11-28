@@ -98,9 +98,7 @@ export default function RegisterPage() {
       console.error('signup failed', status, code, raw);
       let message: string;
       if (code === 'user_already_exists' || status === 422 || /already registered|already exists/i.test(raw)) {
-        message = t('هذا البريد الإلكتروني مسجّل لدينا مسبقاً. جرّب تسجيل الدخول أو استخدم بريداً آخر.', 'This email is already registered. Try signing in or use another email.');
-      } else if (/duplicate key|profiles_username_lower_key/i.test(raw)) {
-        message = t('اسم المستخدم محجوز لحساب آخر. اختر اسماً مختلفاً.', 'That username is taken. Please choose a different one.');
+        message = t('هذا البريد مسجّل لدينا مسبقاً — سجّل الدخول بحسابك أو استخدم بريداً آخر.', 'This email is already registered — sign in instead, or use another email.');
       } else if (/password/i.test(raw) && /weak|short|least/i.test(raw)) {
         message = t('كلمة المرور ضعيفة جداً وفق سياسة الأمان.', 'The password is too weak under the security policy.');
       } else if (/rate limit|too many/i.test(raw)) {
@@ -236,7 +234,16 @@ export default function RegisterPage() {
             </label>
             {shown('agree') && <p id="r-agree-err" className="mt-1.5 text-xs text-danger-300">{shown('agree')}</p>}
           </div>
-          {formError && <p className="rounded-xl border border-danger-500/25 bg-danger-900/30 px-4 py-3 text-sm text-danger-300" role="alert">{formError}</p>}
+          {formError && (
+        <div className="rounded-xl border border-danger-500/25 bg-danger-900/30 px-4 py-3 text-sm text-danger-300" role="alert">
+          <p>{formError}</p>
+          {/مسجّل لدينا مسبقاً|already registered/.test(formError) && (
+            <button type="button" onClick={() => navigate('/login')} className="mt-2 text-xs font-semibold text-burgundy-200 underline underline-offset-4 hover:text-snow">
+              {t('الانتقال إلى تسجيل الدخول', 'Go to sign in')}
+            </button>
+          )}
+        </div>
+      )}
           <div className="flex flex-col-reverse gap-3 sm:flex-row">
             <Button type="button" variant="secondary" size="lg" onClick={() => setStep(1)} disabled={submitting} icon={<Back className="h-4 w-4" />} className="sm:flex-1">{t('رجوع', 'Back')}</Button>
             <Button type="submit" size="lg" loading={submitting} className="sm:flex-[2]">{t('إرسال طلب العضوية', 'Submit membership request')}</Button>

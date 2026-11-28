@@ -47,16 +47,17 @@ type TextFieldProps = {
   error?: string | null;
   rows?: number;
   inputMode?: 'decimal' | 'numeric' | 'text' | 'url';
+  maxLength?: number;
 };
 
-export function TextField({ label, value, onChange, type = 'text', placeholder, hint, dir, error, rows, inputMode }: TextFieldProps) {
+export function TextField({ label, value, onChange, type = 'text', placeholder, hint, dir, error, rows, inputMode, maxLength }: TextFieldProps) {
   return (
     <label className="block">
       <span className="label">{label}</span>
       {rows ? (
-        <textarea value={value} rows={rows} dir={dir} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} className="field resize-y leading-relaxed" />
+        <textarea value={value} rows={rows} dir={dir} maxLength={maxLength} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} className="field resize-y leading-relaxed" />
       ) : (
-        <input type={type} value={value} dir={dir} inputMode={inputMode} placeholder={placeholder} onChange={(event) => onChange(event.target.value)}
+        <input type={type} value={value} dir={dir} inputMode={inputMode} maxLength={maxLength} placeholder={placeholder} onChange={(event) => onChange(event.target.value)}
           className={`field ${error ? 'border-danger-500/60' : ''}`} />
       )}
       {error ? <p className="mt-1.5 text-xs text-danger-300">{error}</p> : hint && <p className="mt-1.5 text-xs text-silver-500">{hint}</p>}

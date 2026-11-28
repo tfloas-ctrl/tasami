@@ -23,6 +23,8 @@ export type Profile = {
   activated_at: string | null;
   reviewed_at: string | null;
   review_note: string | null;
+  telegram_chat_id: string | null;
+  telegram_username: string | null;
   created_at: string;
 };
 

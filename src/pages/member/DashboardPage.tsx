@@ -52,7 +52,7 @@ export default function DashboardPage({ tab }: { tab: string }) {
 
   useEffect(() => setDrawer(false), [tab]);
 
-  const unreadAdmin = messages.filter((m) => m.direction === 'out' && !m.read_by_member_at).length;
+  const unreadAdmin = loader.messages.filter((m) => m.direction === 'out' && !m.read_by_member_at).length;
 
   const value = useMemo<MemberData | null>(() => (loader.profile ? {
     ...loader,

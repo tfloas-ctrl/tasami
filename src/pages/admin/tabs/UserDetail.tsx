@@ -58,13 +58,6 @@ export default function UserDetail({ userId, profile, onClose, onChanged }: { us
   const [extendDays, setExtendDays] = useState('30');
   const [assignPlanId, setAssignPlanId] = useState<string | null>(null);
 
-  const planOptions = (history.data?.planList ?? []) as Plan[];
-
-  useEffect(() => {
-    setExpiryDate('');
-    setExtendDays('30');
-  }, [userId]);
-
   const history = useQuery(async () => {
     if (!userId) return null;
     const [ledger, deposits, withdrawals, subs, audit, plans, perf, perfHist] = await Promise.all([
@@ -105,6 +98,12 @@ export default function UserDetail({ userId, profile, onClose, onChanged }: { us
     };
   }, [userId, profile?.plan_id, profile?.account_status, profile?.role, lang]);
   const perfDraftRef = useRef<PerfDraft | null>(null);
+  const planOptions = useMemo(() => ((history.data?.planList ?? []) as Plan[]).filter((p) => p.is_active), [history.data?.planList]);
+
+  useEffect(() => {
+    setExpiryDate('');
+    setExtendDays('30');
+  }, [userId]);
 
   const perfDraftFor = (): PerfDraft => {
     const saved = perfDraftRef.current;
@@ -248,7 +247,7 @@ export default function UserDetail({ userId, profile, onClose, onChanged }: { us
               {profile.subscription_status === 'active' && (
                 <Button size="sm" variant="danger" onClick={() => setConfirm('sub_cancel')}>{t('إلغاء الاشتراك', 'Cancel subscription')}</Button>
               )}
-              {(profile.subscription_status === 'expired' || profile.subscription_status === 'none' || profile.subscription_status === 'cancelled') && (
+              {(profile.subscription_status === 'expired' || profile.subscription_status === 'none') && (
                 <Button size="sm" variant="success" icon={<RotateCcw className="h-4 w-4" />} onClick={() => setConfirm('sub_reactivate')}>{t('إعادة تفعيل اشتراك منتهٍ', 'Reactivate expired')}</Button>
               )}
             </div>

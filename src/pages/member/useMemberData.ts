@@ -6,7 +6,7 @@ import type { Profile, AppNotification, DepositRequest, LedgerEntry, Plan, Subsc
 export type ProgressRow = { module_key: string; completed: boolean; saved: boolean };
 export type MemberPerf = Record<string, number | string | null>;
 export type PerfHistoryRow = { id: string; snapshot: Record<string, number | string | null>; created_at: string; note: string | null };
-export type MemberMessageRow = { id: string; direction: 'in' | 'out'; body: string; created_at: string; read_by_member_at?: string | null };
+export type MemberMessageRow = { id: string; direction: 'in' | 'out'; body: string; created_at: string; read_at?: string | null };
 
 export const OPEN_WITHDRAWAL = ['pending', 'under_review', 'approved', 'processing'];
 export const OPEN_DEPOSIT = ['pending', 'info_requested'];
@@ -72,7 +72,7 @@ export function useMemberDataLoader() {
     const [perfQ, histQ, msgQ] = await Promise.all([
       supabase.from('member_performance').select('*').eq('user_id', uid).maybeSingle(),
       supabase.from('member_performance_history').select('id, snapshot, created_at, note').eq('user_id', uid).order('created_at', { ascending: false }).limit(60),
-      supabase.from('member_messages').select('id, direction, body, created_at, read_by_member_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(100),
+      supabase.from('member_messages').select('id, direction, body, created_at, read_at').eq('user_id', uid).order('created_at', { ascending: false }).limit(100),
     ]);
     const failed = [perfQ, histQ, msgQ].find((r) => r.error);
     if (failed?.error) throw failed.error;
@@ -110,11 +110,11 @@ export function useMemberDataLoader() {
 
   const markMessagesRead = useCallback(async () => {
     if (!uid) return;
-    const unreadIds = messages.filter((m) => m.direction === 'out' && !m.read_by_member_at).map((m) => m.id);
+    const unreadIds = messages.filter((m) => m.direction === 'out' && !m.read_at).map((m) => m.id);
     if (!unreadIds.length) return;
     const now = new Date().toISOString();
-    setMessages((list) => list.map((m) => (unreadIds.includes(m.id) ? { ...m, read_by_member_at: now } : m)));
-    const { error: err } = await supabase.from('member_messages').update({ read_by_member_at: now }).in('id', unreadIds).eq('direction', 'out');
+    setMessages((list) => list.map((m) => (unreadIds.includes(m.id) ? { ...m, read_at: now } : m)));
+    const { error: err } = await supabase.from('member_messages').update({ read_at: now }).in('id', unreadIds).eq('direction', 'out');
     if (err) console.error('mark messages read failed', err);
   }, [uid, messages]);
 

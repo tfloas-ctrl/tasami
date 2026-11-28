@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react
 import { ArrowLeft, ArrowRight, Check, Eye, EyeOff, MailCheck, X } from 'lucide-react';
 import { useLang } from '@/lib/i18n';
 import { Link, useRouter } from '@/lib/router';
-import { supabase } from '@/lib/supabase';
+import { supabase, supabaseConfigured } from '@/lib/supabase';
 import { notifyOwner } from '@/lib/notifyOwner';
 import { Button } from '@/components/ui/Button';
 import { AuthLayout } from '@/pages/auth/AuthLayout';
@@ -68,6 +68,12 @@ export default function RegisterPage() {
     setSubmitting(true);
     setFormError(null);
     const country = countries.find((c) => c.code === form.country);
+    if (!supabaseConfigured) {
+      busy.current = false;
+      setSubmitting(false);
+      setFormError(t('خدمة التسجيل غير مهيأة حالياً. تواصل مع الدعم.', 'Registration service is not configured. Contact support.'));
+      return;
+    }
     const { data, error } = await supabase.auth.signUp({
       email: form.email.trim().toLowerCase(),
       password: form.password,
@@ -86,8 +92,27 @@ export default function RegisterPage() {
     busy.current = false;
     setSubmitting(false);
     if (error || !data.user) {
-      if (error) console.error('signup failed', error.status);
-      setFormError(t('تعذر إنشاء الحساب. قد يكون اسم المستخدم أو البريد مستخدماً.', 'Could not create the account. The username or email may already be in use.'));
+      const code = (error as { code?: string } | null)?.code ?? '';
+      const status = (error as { status?: number } | null)?.status ?? 0;
+      const raw = String(error?.message ?? '');
+      console.error('signup failed', status, code, raw);
+      let message: string;
+      if (code === 'user_already_exists' || status === 422 || /already registered|already exists/i.test(raw)) {
+        message = t('هذا البريد الإلكتروني مسجّل لدينا مسبقاً. جرّب تسجيل الدخول أو استخدم بريداً آخر.', 'This email is already registered. Try signing in or use another email.');
+      } else if (/duplicate key|profiles_username_lower_key/i.test(raw)) {
+        message = t('اسم المستخدم محجوز لحساب آخر. اختر اسماً مختلفاً.', 'That username is taken. Please choose a different one.');
+      } else if (/password/i.test(raw) && /weak|short|least/i.test(raw)) {
+        message = t('كلمة المرور ضعيفة جداً وفق سياسة الأمان.', 'The password is too weak under the security policy.');
+      } else if (/rate limit|too many/i.test(raw)) {
+        message = t('محاولات كثيرة في وقت قصير. انتظر قليلاً ثم أعد المحاولة.', 'Too many attempts in a short time. Wait a moment and try again.');
+      } else if (status >= 500 || /database|schema|trigger|column|profile/i.test(raw)) {
+        message = t('حدث خطأ مؤقت في خدمة الحسابات. جرّب بعد قليل أو تواصل مع الدعم.', 'A temporary error occurred in the accounts service. Try again shortly or contact support.');
+      } else if (status >= 400) {
+        message = t('تعذر إنشاء الحساب. تحقق من البيانات وأعد المحاولة.', 'Could not create the account. Check your details and try again.');
+      } else {
+        message = t('تعذر إنشاء الحساب الآن. حاول مرة أخرى بعد قليل.', 'Could not create the account right now. Please try again shortly.');
+      }
+      setFormError(message);
       return;
     }
     if (data.session) {

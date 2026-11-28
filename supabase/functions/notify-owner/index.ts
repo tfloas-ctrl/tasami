@@ -1,8 +1,10 @@
 // TASAMI Owner Control Center — Telegram bot backend.
-// Extends the original notification bot with an interactive administration
-// dashboard: member management, subscriptions, pending requests, performance,
-// statistics, broadcasts, and settings — all authorized against OWNER_CHAT_ID.
-// Setup secrets: TELEGRAM_BOT_TOKEN, OWNER_CHAT_ID (edge function secrets).
+// Single webhook for the TASAMI bot (Telegram allows one webhook per token):
+//  - OWNER_CHAT_ID gets the interactive control center (menus, approvals...).
+//  - OWNER_CHAT_ID and TELEGRAM_OPERATOR_CHAT_ID can run operator commands
+//    (/balance, /add, /profit, /activate, /pause).
+//  - Frontend posts { event, id } to push instant owner notifications.
+// Secrets: TELEGRAM_BOT_TOKEN, OWNER_CHAT_ID, TELEGRAM_OPERATOR_CHAT_ID.
 
 import { createClient } from "npm:@supabase/supabase-js@2.57.4";
 
@@ -12,7 +14,7 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
 };
 
-type OwnerEvent = "registration" | "deposit" | "withdrawal" | "subscription" | "status";
+type OwnerEvent = "registration" | "deposit" | "withdrawal" | "subscription";
 
 type TelegramUpdate = {
   callback_query?: {
@@ -23,6 +25,7 @@ type TelegramUpdate = {
   };
   message?: {
     chat: { id: number };
+    from?: { id: number };
     text?: string;
   };
 };
@@ -37,6 +40,7 @@ const supabase = createClient(
 
 const BOT_TOKEN = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
 const OWNER_CHAT_ID = Deno.env.get("OWNER_CHAT_ID") ?? "";
+const OPERATOR_CHAT_ID = Deno.env.get("TELEGRAM_OPERATOR_CHAT_ID") ?? "";
 
 type Btn = { text: string; callback_data: string };
 type Kb = { inline_keyboard: Btn[][] };
@@ -51,11 +55,29 @@ async function tg(method: string, payload: Record<string, unknown>) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    return await res.json().catch(() => null);
+    const json = await res.json().catch(() => null);
+    if (method === "sendMessage" && json) {
+      const ok = (json as { ok?: boolean }).ok === true;
+      const desc = (json as { description?: string }).description ?? "";
+      lastDelivery = { ok, description: desc };
+    }
+    return json;
   } catch (cause) {
     console.error(`telegram ${method} failed`, cause);
     return null;
   }
+}
+
+// Non-secret delivery diagnostics for the protected status endpoint.
+let lastDelivery: { ok: boolean; description: string } | null = null;
+
+// Telegram delivers button presses only to the single webhook registered for
+// this bot token. Re-registering (idempotent) on every notification guarantees
+// the webhook always points here, even if it was previously set elsewhere.
+async function ensureWebhook() {
+  if (!BOT_TOKEN || !OWNER_CHAT_ID) return;
+  const url = `${Deno.env.get("SUPABASE_URL")}/functions/v1/notify-owner`;
+  await tg("setWebhook", { url, allowed_updates: ["message", "callback_query"], drop_pending_updates: false });
 }
 
 // ---------- formatting helpers ----------
@@ -120,13 +142,12 @@ type ProfileFull = {
   plan_name: string | null;
 };
 
-type RequestRow = {
+type SubscriptionRow = {
   id: string;
   user_id: string;
   status: string;
-  created_at: string;
-  member_label: string;
-  detail: string;
+  plan_id: string;
+  plans: { name_ar: string; name_en: string; price: number | null } | null;
 };
 
 // ---------- data access ----------
@@ -307,8 +328,8 @@ async function sendRequestDetail(chatId: number | string, kind: string, id: stri
       ].filter(Boolean).join("\n");
     }
   }
-  const approveVerb = kind === "registrations" ? "approve_account" : kind === "subs" ? "approve_sub" : kind === "withdrawals" ? "approve_wd" : "approve_dep";
-  const rejectVerb = kind === "registrations" ? "reject_account" : kind === "subs" ? "reject_sub" : kind === "withdrawals" ? "reject_wd" : "reject_dep";
+  const approveVerb = "approve";
+  const rejectVerb = "reject";
   const kb: Kb = { inline_keyboard: [[
     { text: "✅ موافقة", callback_data: `confirm_${approveVerb}_${id}` },
     { text: "❌ رفض", callback_data: `confirm_${rejectVerb}_${id}` },
@@ -408,12 +429,6 @@ async function sendSettings(chatId: number | string) {
 
 // ---------- performance ----------
 
-const PERF_ACTIONS: Array<{ key: string; label: string }> = [
-  { key: "view", label: "عرض السجلات" },
-  { key: "add", label: "إضافة سجل" },
-  { key: "toggle", label: "إخفاء/إظهار" },
-];
-
 async function sendPerfMembers(chatId: number | string, page: number) {
   const list = await listMembers(page);
   await tg("sendMessage", {
@@ -444,24 +459,17 @@ async function sendPerfMember(chatId: number | string, userId: string) {
 
 // ---------- actions ----------
 
-async function applyReview(action: string, id: string): Promise<string> {
+async function applyReview(verb: string, id: string): Promise<string> {
   const note = "عبر مركز التحكم (تيليجرام)";
-  let rpcAction = "";
-  if (action.startsWith("approve_")) {
-    const verb = action.slice("approve_".length);
-    rpcAction = verb === "account" ? "approve" : `approve_${verb}`;
-  } else if (action.startsWith("reject_")) {
-    const verb = action.slice("reject_".length);
-    rpcAction = verb === "account" ? "reject" : `reject_${verb}`;
-  } else {
+  if (!["approve", "reject", "suspend", "reactivate", "request_info"].includes(verb)) {
     return "⚠️ إجراء غير معروف";
   }
-  const { error } = await supabase.rpc("admin_review_request", { p_request_id: id, p_action: rpcAction, p_note: note });
+  const { error } = await supabase.rpc("admin_review_request", { p_request_id: id, p_action: verb, p_note: note });
   if (error) {
     const already = /already|invalid state/i.test(error.message);
     return already ? "ℹ️ تمت معالجة هذا الطلب مسبقاً" : `⚠️ فشل: ${error.message}`;
   }
-  return rpcAction.startsWith("approve") ? "✅ تمت الموافقة بنجاح" : "❌ تم الرفض بنجاح";
+  return verb === "approve" || verb === "reactivate" ? "✅ تمت الموافقة بنجاح" : "❌ تم الرفض بنجاح";
 }
 
 async function setPlan(userId: string, planId: string): Promise<string> {
@@ -503,31 +511,91 @@ async function toggleMaintenance(target: string): Promise<string> {
   return `✅ وضع الصيانة ${value ? "مفعّل" : "متوقف"}`;
 }
 
-// ---------- broadcast ----------
+// ---------- operator commands (shared with the operator chat) ----------
 
-async function broadcast(targets: string[], text: string, planFilter?: string): Promise<string> {
-  let builder = supabase.from("profiles").select("id, telegram_chat_id");
-  if (planFilter) builder = builder.eq("plan_id", planFilter);
-  if (targets[0] === "active_subs") builder = builder.eq("subscription_status", "active");
-  else if (targets[0] === "active") builder = builder.eq("account_status", "active");
-  else if (targets[0] === "all") builder = builder.in("account_status", ["active", "pending"]);
-  const { data } = await builder.limit(200);
-  const rows = (data ?? []) as { id: string; telegram_chat_id: string | null }[];
-  let sent = 0;
-  let failed = 0;
-  for (const row of rows) {
-    if (!row.telegram_chat_id) continue;
-    const res = await tg("sendMessage", { chat_id: row.telegram_chat_id, text });
-    if (res && typeof res === "object" && "ok" in res && (res as { ok: boolean }).ok) sent++;
-    else failed++;
+function parseAmount(raw: string): number {
+  if (!/^-?\d+(\.\d{1,2})?$/.test(raw)) return Number.NaN;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || Math.abs(value) > 1000000) return Number.NaN;
+  return Math.round(value * 100) / 100;
+}
+
+async function operatorApply(
+  userId: string,
+  amountSar: number,
+  eventType: "funding" | "activation" | "package_change" | "profit" | "adjustment",
+  accountStatus?: string,
+  activePackage?: string,
+): Promise<string> {
+  const { data, error } = await supabase.rpc("operator_account_change", {
+    p_user_id: userId,
+    p_amount_sar: amountSar,
+    p_event_type: eventType,
+    p_note: `${eventType} via Telegram`,
+    p_account_status: accountStatus ?? null,
+    p_active_package: activePackage ?? null,
+  });
+  if (error) return `⚠️ فشل: ${error.message}`;
+  const rows = (data ?? []) as { balance_sar: number; account_status: string }[];
+  return rows[0] ? `✅ تم بنجاح\nالرصيد الجديد: ${money(rows[0].balance_sar)}` : "✅ تم بنجاح";
+}
+
+async function handleOperatorCommand(text: string): Promise<string | null> {
+  const [rawCommand, ...rest] = text.trim().split(/\s+/);
+  const command = rawCommand.replace(/@\w+$/, "").toLowerCase();
+  const target = rest[0] ?? "";
+
+  const resolve = async (): Promise<ProfileFull | null> => {
+    if (!target) return null;
+    const found = await findMembers(target);
+    return found.length === 1 ? found[0] : null;
+  };
+
+  switch (command) {
+    case "/balance": {
+      const profile = await resolve();
+      if (!profile) return `تعذر تحديد الحساب من "${target}". استخدم بريداً كاملاً.`;
+      return `📊 ${profile.display_name}\nالرصيد: ${money(profile.balance_sar)}\nالحالة: ${st(profile.account_status)}\nالباقة: ${profile.plan_name ?? "بدون"}`;
+    }
+    case "/add": {
+      const amount = parseAmount(rest[1] ?? "");
+      if (!target || Number.isNaN(amount)) return "الصيغة الصحيحة: /add <بريد> <المبلغ>";
+      const profile = await resolve();
+      if (!profile) return `تعذر تحديد الحساب من "${target}". استخدم بريداً كاملاً.`;
+      return operatorApply(profile.id, amount, "funding");
+    }
+    case "/profit": {
+      const amount = parseAmount(rest[1] ?? "");
+      if (!target || Number.isNaN(amount)) return "الصيغة الصحيحة: /profit <بريد> <المبلغ>";
+      const profile = await resolve();
+      if (!profile) return `تعذر تحديد الحساب من "${target}". استخدم بريداً كاملاً.`;
+      return operatorApply(profile.id, 0, "profit");
+    }
+    case "/activate": {
+      const packageName = rest.slice(1).join(" ");
+      if (!target || !packageName) return "الصيغة الصحيحة: /activate <بريد> <الباقة>";
+      const profile = await resolve();
+      if (!profile) return `تعذر تحديد الحساب من "${target}". استخدم بريداً كاملاً.`;
+      return operatorApply(profile.id, 0, "activation", "active", packageName);
+    }
+    case "/pause": {
+      const profile = await resolve();
+      if (!profile) return `تعذر تحديد الحساب من "${target}". استخدم بريداً كاملاً.`;
+      return operatorApply(profile.id, 0, "adjustment", "paused");
+    }
+    default:
+      return null;
   }
-  return `📢 تم الإرسال إلى ${sent} عضو${failed ? ` · فشل: ${failed}` : ""}${rows.length - sent - failed > 0 ? ` · بدون محادثة تيليجرام: ${rows.length - sent - failed}` : ""}`;
 }
 
 // ---------- update routing ----------
 
-function isAuthorized(userId: number | undefined): boolean {
+function isOwner(userId: number | undefined): boolean {
   return Boolean(userId && OWNER_CHAT_ID && String(userId) === OWNER_CHAT_ID);
+}
+
+function isOperator(userId: number | undefined): boolean {
+  return Boolean(userId && OPERATOR_CHAT_ID && String(userId) === OPERATOR_CHAT_ID);
 }
 
 async function answer(cb: NonNullable<TelegramUpdate["callback_query"]>, text: string, alert = false) {
@@ -541,7 +609,7 @@ async function editKb(cb: NonNullable<TelegramUpdate["callback_query"]>, kb: Kb)
 async function handleCallback(cb: NonNullable<TelegramUpdate["callback_query"]>) {
   const data = cb.data ?? "";
   const chatId = cb.message?.chat.id;
-  if (!isAuthorized(cb.from?.id)) {
+  if (!isOwner(cb.from?.id)) {
     await answer(cb, "غير مصرح لك", true);
     return;
   }
@@ -550,12 +618,15 @@ async function handleCallback(cb: NonNullable<TelegramUpdate["callback_query"]>)
     return;
   }
 
-  // Legacy notify buttons: approve_/reject_ (id is the request row id).
-  if (data.startsWith("approve_") || data.startsWith("reject_")) {
-    const result = await applyReview(data, data.split("_", 2)[1]);
-    await answer(cb, result, true);
-    await tg("sendMessage", { chat_id: chatId, text: result });
-    return;
+  // Legacy notify buttons: approve_<id> / reject_<id> (id is the request row id).
+  {
+    const legacy = data.match(/^(approve|reject)_(.+)$/);
+    if (legacy) {
+      const result = await applyReview(legacy[1], legacy[2]);
+      await answer(cb, result, true);
+      await tg("sendMessage", { chat_id: chatId, text: result });
+      return;
+    }
   }
 
   const [head, ...rest] = data.split("_");
@@ -634,18 +705,29 @@ async function handleCallback(cb: NonNullable<TelegramUpdate["callback_query"]>)
       await answer(cb, "الإعلانات الجماعية تُرسل من لوحة تحكم الموقع لتأكيد المستلمين قبل الإرسال.", true);
       return;
     case "confirm": {
-      // Confirmation gate: confirm_<action>_<id> or confirm_<action>_<extra>_<id>
+      // Confirmation gate: confirm_<action>_<id> | confirm_plan_<planId>_<userId>
+      // | confirm_toggle_maintenance_<on|off> | confirm_perf_toggle_<perfId>_<userId>
       await answer(cb);
-      const parts = arg.split("_");
-      const action = parts.shift() ?? "";
-      const id = parts.pop() ?? "";
-      const extra = parts.join("_");
       let text = "";
-      if (action === "toggle_maintenance") text = await toggleMaintenance(id);
-      else if (action === "plan") text = await setPlan(id, extra);
-      else if (action === "perf_toggle") text = await togglePerf(id);
-      else if (action.startsWith("approve_") || action.startsWith("reject_")) text = await applyReview(action, id);
-      else text = "⚠️ إجراء غير معروف";
+      if (arg.startsWith("toggle_maintenance_")) text = await toggleMaintenance(arg.slice("toggle_maintenance_".length));
+      else if (arg.startsWith("plan_")) {
+        const withoutVerb = arg.slice("plan_".length);
+        const planId = withoutVerb.slice(0, withoutVerb.lastIndexOf("_"));
+        const userId = withoutVerb.slice(withoutVerb.lastIndexOf("_") + 1);
+        text = await setPlan(userId, planId);
+      } else if (arg.startsWith("perf_toggle_")) {
+        const withoutVerb = arg.slice("perf_toggle_".length);
+        const perfId = withoutVerb.slice(0, withoutVerb.lastIndexOf("_"));
+        text = await togglePerf(perfId);
+      } else if (arg.startsWith("approve_")) text = await applyReview("approve", arg.slice("approve_".length));
+      else if (arg.startsWith("reject_")) text = await applyReview("reject", arg.slice("reject_".length));
+      else if (arg.startsWith("act_")) {
+        // confirm_act_<approve|reject|suspend|reactivate>_<userId>
+        const withoutVerb = arg.slice("act_".length);
+        const decision = withoutVerb.slice(0, withoutVerb.lastIndexOf("_"));
+        const userId = withoutVerb.slice(withoutVerb.lastIndexOf("_") + 1);
+        text = await applyReview(decision, userId);
+      } else text = "⚠️ إجراء غير معروف";
       await tg("sendMessage", { chat_id: chatId, text, reply_markup: { inline_keyboard: [[{ text: "🔙 القائمة الرئيسية", callback_data: "menu_main" }]] } });
       return;
     }
@@ -690,11 +772,26 @@ async function togglePerf(perfId: string): Promise<string> {
 
 async function handleMessage(msg: NonNullable<TelegramUpdate["message"]>) {
   const chatId = msg.chat.id;
-  if (!isAuthorized((msg as { from?: { id: number } }).from?.id)) {
+  const senderId = msg.from?.id;
+  if (!senderId || (!isOwner(senderId) && !isOperator(senderId))) {
     // Silently ignore unauthorized text to avoid leaking the bot's purpose.
     return;
   }
   const text = msg.text?.trim() ?? "";
+
+  // Operator commands work for both the owner and the operator chat.
+  if (text.startsWith("/")) {
+    const operatorReply = await handleOperatorCommand(text);
+    if (operatorReply !== null) {
+      await tg("sendMessage", { chat_id: chatId, text: operatorReply });
+      return;
+    }
+  }
+
+  if (!isOwner(senderId)) {
+    await tg("sendMessage", { chat_id: chatId, text: "هذا البوت مخصص لإدارة منصة التسامي." });
+    return;
+  }
 
   if (text.startsWith("/search ")) {
     const q = text.slice("/search ".length);
@@ -714,77 +811,83 @@ async function handleMessage(msg: NonNullable<TelegramUpdate["message"]>) {
 
   await tg("sendMessage", {
     chat_id: chatId,
-    text: "استخدم /admin لفتح مركز التحكم، أو /search <اسم أو بريد> للبحث عن عضو.",
+    text: "استخدم /admin لفتح مركز التحكم، أو /search <اسم أو بريد> للبحث عن عضو، أو /balance <بريد> للاستعلام عن حساب.",
   });
 }
 
-async function fetchAndNotify(event: OwnerEvent, id: string) {
+async function fetchAndNotify(event: OwnerEvent, id: string): Promise<boolean> {
   if (event === "registration") {
     const profile = await loadProfile(id);
-    if (!profile) return;
-    await tg("sendMessage", {
+    if (!profile) return false;
+    const sent = await tg("sendMessage", {
       chat_id: OWNER_CHAT_ID,
       text: `🆕 تسجيل جديد\n${profileCard(profile)}`,
       reply_markup: { inline_keyboard: [[
-        { text: "✅ موافقة", callback_data: `confirm_approve_account_${id}` },
-        { text: "❌ رفض", callback_data: `confirm_reject_account_${id}` },
+        { text: "✅ موافقة", callback_data: `confirm_approve_${id}` },
+        { text: "❌ رفض", callback_data: `confirm_reject_${id}` },
         { text: "👁 التفاصيل", callback_data: `member_${id}` },
       ]] },
     });
-    return;
+    return Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
   }
 
   if (event === "deposit") {
     const { data } = await supabase.from("deposit_requests").select("id, reference, amount, currency, user_id, status").eq("id", id).maybeSingle();
-    const row = data as (DepositRow & { id: string }) | null;
-    if (!row) return;
-    const member = await loadProfile(row.user_id);
-    await tg("sendMessage", {
+    const row = data as Record<string, unknown> | null;
+    if (!row) return false;
+    const member = await loadProfile(String(row.user_id));
+    const sent = await tg("sendMessage", {
       chat_id: OWNER_CHAT_ID,
-      text: `💳 إيداع جديد\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالمبلغ: ${money(row.amount, row.currency)}\nالمرجع: ${row.reference}\nالحالة: ${st(row.status)}`,
+      text: `💳 إيداع جديد\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالمبلغ: ${money(row.amount as number, row.currency as string)}\nالمرجع: ${row.reference}\nالحالة: ${st(String(row.status))}`,
       reply_markup: { inline_keyboard: [[
-        { text: "✅ اعتماد", callback_data: `confirm_approve_dep_${row.id}` },
-        { text: "❌ رفض", callback_data: `confirm_reject_dep_${row.id}` },
+        { text: "✅ اعتماد", callback_data: `confirm_approve_${row.id}` },
+        { text: "❌ رفض", callback_data: `confirm_reject_${row.id}` },
         { text: "👁 التفاصيل", callback_data: `view_deposits_${row.id}` },
       ]] },
     });
-    return;
+    return Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
   }
 
   if (event === "withdrawal") {
     const { data } = await supabase.from("withdrawal_requests").select("id, reference, amount, fee, user_id, status").eq("id", id).maybeSingle();
-    const row = data as WithdrawalRow | null;
-    if (!row) return;
-    const member = await loadProfile(row.user_id);
-    await tg("sendMessage", {
+    const row = data as Record<string, unknown> | null;
+    if (!row) return false;
+    const member = await loadProfile(String(row.user_id));
+    const sent = await tg("sendMessage", {
       chat_id: OWNER_CHAT_ID,
-      text: `🏧 طلب سحب\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالمبلغ: ${money(row.amount)}\nالرسوم: ${money(row.fee)}\nالمرجع: ${row.reference}\nالحالة: ${st(row.status)}`,
+      text: `🏧 طلب سحب\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالمبلغ: ${money(row.amount as number)}\nالرسوم: ${money(row.fee as number)}\nالمرجع: ${row.reference}\nالحالة: ${st(String(row.status))}`,
       reply_markup: { inline_keyboard: [[
-        { text: "✅ موافقة", callback_data: `confirm_approve_wd_${row.id}` },
-        { text: "❌ رفض", callback_data: `confirm_reject_wd_${row.id}` },
+        { text: "✅ موافقة", callback_data: `confirm_approve_${row.id}` },
+        { text: "❌ رفض", callback_data: `confirm_reject_${row.id}` },
         { text: "👁 التفاصيل", callback_data: `view_withdrawals_${row.id}` },
       ]] },
     });
-    return;
+    return Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
   }
 
   if (event === "subscription") {
-    const { data } = await supabase.from("subscription_requests").select("id, user_id, status, plan_id, plans(name_ar, name_en, price)").eq("id", id).maybeSingle();
-    const row = data as SubscriptionRow | null;
-    if (!row) return;
+    const { data } = await supabase.from("subscription_requests").select("id, user_id, status, plan_id, charged_amount, plans(name_ar, name_en, price)").eq("id", id).maybeSingle();
+    const row = data as (SubscriptionRow & { charged_amount: number | null }) | null;
+    if (!row) return false;
     const member = await loadProfile(row.user_id);
     const planName = row.plans?.name_ar ?? "—";
     const planPrice = row.plans?.price == null ? "بدون سعر" : money(row.plans.price);
-    await tg("sendMessage", {
+    // Payment happens through the member wallet: approval deducts the plan
+    // price from the member's balance, so the wallet is the payment method.
+    const method = row.charged_amount != null && row.charged_amount > 0 ? "محفظة العضو (خصم من الرصيد)" : "محفظة العضو (بدون خصم فوري)";
+    const sent = await tg("sendMessage", {
       chat_id: OWNER_CHAT_ID,
-      text: `⭐ طلب اشتراك\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالباقة: ${planName}\nالسعر: ${planPrice}\nالحالة: ${st(row.status)}`,
+      text: `⭐ طلب اشتراك\nالعضو: ${member?.display_name ?? "—"} (${member?.email ?? "—"})\nالباقة: ${planName}\nالسعر: ${planPrice}\nطريقة الدفع: ${method}\nالحالة: ${st(row.status)}`,
       reply_markup: { inline_keyboard: [[
-        { text: "✅ تفعيل", callback_data: `confirm_approve_sub_${row.id}` },
-        { text: "❌ رفض", callback_data: `confirm_reject_sub_${row.id}` },
+        { text: "✅ تفعيل", callback_data: `confirm_approve_${row.id}` },
+        { text: "❌ رفض", callback_data: `confirm_reject_${row.id}` },
         { text: "👁 التفاصيل", callback_data: `view_subs_${row.id}` },
       ]] },
     });
+    return Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
   }
+
+  return false;
 }
 
 Deno.serve(async (req: Request) => {
@@ -793,7 +896,67 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
-    const body = (await req.json()) as TelegramUpdate & NotifyBody;
+    const body = (await req.json()) as TelegramUpdate & NotifyBody & { action?: string; secret?: string };
+
+    if (body.action === "webhook_setup") {
+      await ensureWebhook();
+      const hook = await tg("getWebhookInfo", {});
+      const bot = await tg("getMe", {});
+      const hookInfo = (hook && typeof hook === "object" && "result" in hook) ? hook.result as Record<string, unknown> : null;
+      const botInfo = (bot && typeof bot === "object" && "result" in bot) ? bot.result as { username?: string } | null : null;
+      return new Response(JSON.stringify({
+        ok: true,
+        bot_username: botInfo?.username ?? null,
+        webhook_url: hookInfo?.url ?? null,
+        pending_updates: hookInfo?.pending_update_count ?? 0,
+        last_error: hookInfo?.last_error_message ?? null,
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // Protected one-time setup / status check. The shared secret is the bot
+    // token itself — it never appears in the response.
+    if (body.action === "webhook_status") {
+      if (!body.secret || body.secret !== BOT_TOKEN) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      const hook = await tg("getWebhookInfo", {});
+      const bot = await tg("getMe", {});
+      const hookInfo = (hook && typeof hook === "object" && "result" in hook) ? hook.result as Record<string, unknown> : null;
+      const botInfo = (bot && typeof bot === "object" && "result" in bot) ? bot.result as { username?: string } | null : null;
+      return new Response(JSON.stringify({
+        ok: true,
+        bot_username: botInfo?.username ?? null,
+        webhook_url: hookInfo?.url ?? null,
+        pending_updates: hookInfo?.pending_update_count ?? 0,
+        last_error: hookInfo?.last_error_message ?? null,
+      }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // Protected end-to-end self test: runs the exact review RPC a Telegram
+    // button runs, on a target the request names. Secret is the bot token.
+    if (body.action === "selftest_review") {
+      if (!body.secret || body.secret !== BOT_TOKEN) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      if (!body.id) {
+        return new Response(JSON.stringify({ error: "Missing id" }), { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      const result = await applyReview("approve", body.id);
+      const { data: after } = await supabase.from("profiles").select("account_status, subscription_status").eq("id", body.id).maybeSingle();
+      return new Response(JSON.stringify({ ok: true, review_result: result, profile_after: after }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
+
+    // Protected live-delivery probe: sends a real Telegram message to the
+    // owner chat and reports whether Telegram accepted it.
+    if (body.action === "selftest_send") {
+      if (!body.secret || body.secret !== BOT_TOKEN) {
+        return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      }
+      const sent = await tg("sendMessage", { chat_id: OWNER_CHAT_ID, text: "🧪 اختبار إرسال من مركز تحكم التسامي — إذا وصلتك هذه الرسالة فالإشعارات تعمل." });
+      const sentOk = Boolean(sent && typeof sent === "object" && "ok" in sent && (sent as { ok: boolean }).ok);
+      const sentDesc = (sent as { description?: string } | null)?.description ?? null;
+      return new Response(JSON.stringify({ ok: sentOk, telegram_description: sentDesc }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+    }
 
     if (body.callback_query) {
       await handleCallback(body.callback_query);
@@ -801,12 +964,14 @@ Deno.serve(async (req: Request) => {
     }
 
     if (body.event && body.id) {
-      await fetchAndNotify(body.event, body.id);
-      return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
+      await ensureWebhook();
+      const delivery = await fetchAndNotify(body.event, body.id);
+      return new Response(JSON.stringify({ ok: true, telegram_delivery: delivery }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
     if (body.message) {
       await handleMessage(body.message);
+      return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
     }
 
     return new Response(JSON.stringify({ ok: true }), { headers: { ...corsHeaders, "Content-Type": "application/json" } });
